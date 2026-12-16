@@ -86,10 +86,14 @@ Rate risk "low" only for a patch or minor upgrade with no known breaking changes
     try:
         client = anthropic.Anthropic()
         message = client.messages.create(
-            model=MODEL, max_tokens=600, messages=[{"role": "user", "content": prompt}]
+            model=MODEL, max_tokens=4000, messages=[{"role": "user", "content": prompt}]
         )
-        text = message.content[0].text
-        result = json.loads(text[text.find("{"): text.rfind("}") + 1])
+        # The reply can include thinking blocks before the answer: keep only text.
+        text = "".join(block.text for block in message.content if block.type == "text")
+        start, end = text.find("{"), text.rfind("}")
+        if start == -1 or end == -1:
+            raise ValueError("no JSON object in the model's reply")
+        result = json.loads(text[start: end + 1])
         if result.get("risk") not in {"low", "medium", "high"}:
             raise ValueError(f"unexpected risk value: {result.get('risk')}")
         return result
@@ -99,6 +103,12 @@ Rate risk "low" only for a patch or minor upgrade with no known breaking changes
 
 
 # ---------- 3. Apply the change and test it ----------
+
+def is_pinned(name):
+    """True if the package is pinned directly in requirements.txt."""
+    pattern = re.compile(rf"^{re.escape(name)}\s*==", re.IGNORECASE | re.MULTILINE)
+    return bool(pattern.search(REQUIREMENTS.read_text()))
+
 
 def update_requirement(name, target):
     text = REQUIREMENTS.read_text()
@@ -188,6 +198,10 @@ def main():
 
     for dep in findings:
         print(f"\n== {dep['name']} {dep['version']}: {len(dep['vulns'])} vulnerabilities ==")
+        if not is_pinned(dep["name"]):
+            print("  Indirect dependency (not in requirements.txt); upgrading the package")
+            print("  that pulls it in should fix it. Skipping.")
+            continue
         target = pick_fix_version(dep)
         if target is None:
             print("  No fixed version available for every vulnerability; skipping.")
